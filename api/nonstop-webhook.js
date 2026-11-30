@@ -1544,6 +1544,36 @@ async function saveRows(
 // SYNC UMA PÁGINA
 // =========================================================
 
+// List entries are cards. Persist only a full, identity-checked source record.
+export async function hydrateSalePage(cards, token, request = fetch) {
+  const properties = [];
+  for (let offset = 0; offset < cards.length; offset += 4) {
+    const batch = await Promise.all(cards.slice(offset, offset + 4).map(async card => {
+      const code = clean(card?.base36Id);
+      const id = clean(card?.id || card?._id);
+      if (!id || !/^[a-z0-9]+$/i.test(code)) {
+        throw new Error("NonStop: cartão de venda sem identidade verificável");
+      }
+      const response = await request(new URL(code, "https://www.usenonstop.com/api/unstable/imoveis/"), {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(20000)
+      });
+      if (!response.ok) throw new Error(`NonStop: detalhe de venda indisponível (${response.status})`);
+      const detail = await response.json();
+      if (clean(detail?.id) !== id) throw new Error("NonStop: identidade de venda divergente");
+      if (!Array.isArray(detail.availableFor) ||
+          typeof detail.description !== "string" ||
+          !Number.isFinite(Date.parse(detail.updatedAt))) {
+        throw new Error("NonStop: detalhe de venda incompleto");
+      }
+      return { ...detail, base36Id: clean(detail.base36Id) || code, image: detail.image || card.image };
+    }));
+    properties.push(...batch);
+  }
+  return properties;
+}
+
 async function syncOnePage(
   token,
   supabaseKey,
@@ -1562,13 +1592,8 @@ async function syncOnePage(
     );
 
 
-  const normalized =
-    normalizePage(
-
-      result.properties
-
-    );
-
+  const details = await hydrateSalePage(result.properties, token);
+  const normalized = normalizePage(details);
 
   const saveResult =
     await saveRows(
