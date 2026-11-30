@@ -1,0 +1,61 @@
+name: NonStop national dry run
+on:
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+concurrency:
+  group: nonstop-national-dry-run
+  cancel-in-progress: false
+
+jobs:
+  process:
+    if: github.event.pull_request.number == 150 && github.event.label.name == 'run-nonstop-national-dry-run' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment: nonstop-recovery
+    env:
+      PREVIEW_URL: ${{ vars.NONSTOP_RECOVERY_PREVIEW_URL }}
+      WORKER_TOKEN: ${{ secrets.NONSTOP_RECOVERY_WORKER_TOKEN }}
+      PROTECTION_TOKEN: ${{ secrets.NONSTOP_RECOVERY_VERCEL_BYPASS }}
+    steps:
+      - name: Process the sealed manifest in the authorized Preview
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {setTimeout as wait} from 'node:timers/promises';
+          const {PREVIEW_URL,WORKER_TOKEN,PROTECTION_TOKEN}=process.env;
+          if (!/^https:\/\/ynteligencia-[a-z0-9-]+-rafael-8f11\.vercel\.app\/?$/.test(PREVIEW_URL||'') || !WORKER_TOKEN)
+            throw Error('Configure the exact Ynteligencia Preview and worker token');
+          const headers={authorization:'Bearer '+WORKER_TOKEN};
+          if (PROTECTION_TOKEN) headers['x-vercel-protection-bypass']=PROTECTION_TOKEN;
+          const url=new URL('/api/nonstop-recovery-dry-run',PREVIEW_URL);
+          let processed=0, failures=0;
+          while (true) {
+            const response=await fetch(url,{method:'POST',headers,redirect:'error',signal:AbortSignal.timeout(110000)}).catch(()=>null);
+            const data=await response?.json().catch(()=>null);
+            if (data?.state==='provider_auth_required' || data?.state==='configuration_required' ||
+                (response && [401,403,404,405].includes(response.status)))
+              throw Error('Preview, worker or provider authorization must be configured');
+            if (!response?.ok || !data) {
+              if (++failures>=10) throw Error('Worker unreachable. Durable checkpoints remain available for replay.');
+              await wait(Math.min(120000,5000*2**failures));
+              continue;
+            }
+            failures=0;
+            if (data.state==='complete') break;
+            if (data.state==='paused') {
+              await wait(Math.max(60000,Number(data.retryAfter)*1000));
+              continue;
+            }
+            if (data.state==='waiting') {
+              await wait(5000);
+              continue;
+            }
+            if (data.state!=='progress') throw Error('Unexpected worker state');
+            processed+=Number(data.processed);
+            if (processed%50===0) console.log('Checkpoints persisted in this invocation:',processed);
+            await wait(500);
+          }
+          console.log('Sealed manifest complete. New checkpoints in this invocation:',processed);
+          JS

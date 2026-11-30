@@ -1,4 +1,7 @@
 {
+  "functions": {
+    "api/nonstop-recovery-dry-run.js": { "maxDuration": 90 }
+  },
   "redirects": [
     {
       "source": "/es",
