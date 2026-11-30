@@ -28,20 +28,11 @@ function evidence(outcome) {
   };
 }
 
-export default async function handler(req,res) {
-  res.setHeader('Cache-Control','no-store');
-  if (process.env.VERCEL_ENV !== 'preview') return res.status(404).end();
-  if (req.method !== 'POST') return res.status(405).end();
-  const workerToken = process.env.NONSTOP_RECOVERY_WORKER_TOKEN;
-  const provided = req.headers.authorization;
-  if (!workerToken || typeof provided !== 'string' || !secureEqual(provided,'Bearer '+workerToken)) return res.status(401).end();
-  const storageKey = process.env.NONSTOP_RECOVERY_ISOLATED_SERVICE_KEY;
-  const sourceToken = process.env.NONSTOP_API_TOKEN;
-  if (!storageKey || !sourceToken) return res.status(503).json({state:'configuration_required'});
-
+// Shared by the existing Preview endpoint and the direct runner.
+export async function processBatch({storageKey,sourceToken}) {
   const rpc = async (name,args) => {
     const response = await fetch(storage+'/rest/v1/rpc/nonstop_recovery_'+name,{
-      method:'POST',headers:{apikey:storageKey,authorization:'Bearer '+storageKey,'content-type':'application/json'},
+      method:'POST',redirect:'error',headers:{apikey:storageKey,authorization:'Bearer '+storageKey,'content-type':'application/json'},
       body:JSON.stringify(args),signal:AbortSignal.timeout(7000)
     });
     if (!response.ok) throw new Error('checkpoint_unavailable');
@@ -53,9 +44,9 @@ export default async function handler(req,res) {
   let pauseSeconds = 0;
   try {
     const claim = await rpc('claim',{p_owner:owner});
-    if (claim.state === 'waiting') return res.status(200).json({state:'waiting'});
+    if (claim.state === 'waiting') return {state:'waiting'};
     claimed = true;
-    if (claim.state === 'complete') return res.status(200).json({state:'complete'});
+    if (claim.state === 'complete') return {state:'complete'};
     let processed = 0;
     for (const row of claim.rows) {
       if (processed) await wait(500);
@@ -74,16 +65,40 @@ export default async function handler(req,res) {
       });
       if (outcome.pause) {
         pauseSeconds = Math.max(60,latestRetryAfter);
-        return res.status(200).json({state:outcome.reason==='authorization_failed'?'provider_auth_required':'paused',processed,retryAfter:pauseSeconds});
+        return {state:outcome.reason==='authorization_failed'?'provider_auth_required':'paused',processed,retryAfter:pauseSeconds};
       }
       const saved = await rpc('checkpoint',{p_owner:owner,p_uuid:row.uuid,p_result:evidence(outcome)});
       if (!saved) throw new Error('lease_expired');
       processed++;
     }
-    return res.status(200).json({state:'progress',processed});
+    return {state:'progress',processed};
   } catch {
-    return res.status(503).json({state:'worker_unavailable'});
+    return {state:'worker_unavailable'};
   } finally {
     if (claimed) await rpc('release',{p_owner:owner,p_pause_seconds:pauseSeconds}).catch(()=>{});
   }
+}
+
+export default async function handler(req,res) {
+  res.setHeader('Cache-Control','no-store');
+  if (process.env.VERCEL_ENV !== 'preview') return res.status(404).end();
+  if (req.method !== 'POST') return res.status(405).end();
+  const workerToken = process.env.NONSTOP_RECOVERY_WORKER_TOKEN;
+  const provided = req.headers.authorization;
+  if (!workerToken || typeof provided !== 'string' || !secureEqual(provided,'Bearer '+workerToken)) return res.status(401).end();
+  const storageKey = process.env.NONSTOP_RECOVERY_ISOLATED_SERVICE_KEY;
+  const sourceToken = process.env.NONSTOP_API_TOKEN;
+  if (!storageKey || !sourceToken) return res.status(503).json({state:'configuration_required'});
+  const result = await processBatch({storageKey,sourceToken});
+  return res.status(result.state === 'worker_unavailable' ? 503 : 200).json(result);
+}
+
+export function directConfiguration(env) {
+  if (env.SUPABASE_URL !== storage && env.SUPABASE_URL !== storage+'/') {
+    throw new Error('DIRECT_RUN_REQUIRES_ISOLATED_SUPABASE_URL');
+  }
+  if (!env.SUPABASE_SECRET_KEY || !env.NONSTOP_API_TOKEN) {
+    throw new Error('DIRECT_RUN_REQUIRES_SERVER_CREDENTIALS');
+  }
+  return {storageKey:env.SUPABASE_SECRET_KEY,sourceToken:env.NONSTOP_API_TOKEN};
 }
