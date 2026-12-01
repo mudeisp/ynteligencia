@@ -1,8 +1,10 @@
 import {setTimeout as wait} from 'node:timers/promises';
-import {directConfiguration,processBatch} from '../api/nonstop-recovery-dry-run.js';
+import {directConfiguration,processBatch,verifyManifest} from '../api/nonstop-recovery-dry-run.js';
 
 async function main() {
   const credentials = directConfiguration(process.env);
+  const checkpointCount = await verifyManifest(credentials.storageKey);
+  console.log('Sealed manifest verified. Existing checkpoints:',checkpointCount);
   let processed = 0;
   let failures = 0;
   while (true) {
@@ -31,7 +33,7 @@ async function main() {
 
 await main().catch(error=>{
   const safe = new Set(['DIRECT_RUN_REQUIRES_ISOLATED_SUPABASE_URL','DIRECT_RUN_REQUIRES_SERVER_CREDENTIALS',
-    'CHECKPOINT_STORAGE_UNAVAILABLE','NONSTOP_PROVIDER_AUTH_REQUIRED','UNEXPECTED_RUNNER_STATE']);
+    'CHECKPOINT_STORAGE_UNAVAILABLE','NONSTOP_MANIFEST_MISMATCH','checkpoint_unavailable','NONSTOP_PROVIDER_AUTH_REQUIRED','UNEXPECTED_RUNNER_STATE']);
   console.error(safe.has(error.message) ? error.message : 'NONSTOP_DIRECT_RUN_FAILED');
   process.exitCode = 1;
 });

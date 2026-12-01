@@ -28,9 +28,8 @@ function evidence(outcome) {
   };
 }
 
-// Shared by the existing Preview endpoint and the direct runner.
-export async function processBatch({storageKey,sourceToken}) {
-  const rpc = async (name,args) => {
+function checkpointRpc(storageKey) {
+  return async (name,args) => {
     const response = await fetch(storage+'/rest/v1/rpc/nonstop_recovery_'+name,{
       method:'POST',redirect:'error',headers:{apikey:storageKey,authorization:'Bearer '+storageKey,'content-type':'application/json'},
       body:JSON.stringify(args),signal:AbortSignal.timeout(7000)
@@ -38,7 +37,22 @@ export async function processBatch({storageKey,sourceToken}) {
     if (!response.ok) throw new Error('checkpoint_unavailable');
     return response.json();
   };
+}
 
+export async function verifyManifest(storageKey) {
+  const expected = 'e21ccb58a5d10b2b4a6785eeb1dee464691c2ba6fe7f7c46a0bb8b4990f3dd0f';
+  const status = await checkpointRpc(storageKey)('manifest_status', {});
+  if (status?.version !== 1 || status.total !== 3082 || status.actual_total !== 3082 ||
+      status.sha256 !== expected || status.actual_sha256 !== expected ||
+      !Number.isInteger(status.processed) || status.processed < 0 || status.processed > 3082) {
+    throw new Error('NONSTOP_MANIFEST_MISMATCH');
+  }
+  return status.processed;
+}
+
+// Shared by the existing Preview endpoint and the direct runner.
+export async function processBatch({storageKey,sourceToken}) {
+  const rpc = checkpointRpc(storageKey);
   const owner = randomUUID();
   let claimed = false;
   let pauseSeconds = 0;

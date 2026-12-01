@@ -58,3 +58,22 @@ revoke execute on function public.nonstop_recovery_claim(uuid), public.nonstop_r
   public.nonstop_recovery_release(uuid,integer) from public, anon, authenticated;
 grant execute on function public.nonstop_recovery_claim(uuid), public.nonstop_recovery_checkpoint(uuid,uuid,jsonb),
   public.nonstop_recovery_release(uuid,integer) to service_role;
+
+create or replace function public.nonstop_recovery_manifest_status()
+returns jsonb language sql stable security definer set search_path=pg_catalog as $$
+  select jsonb_build_object(
+    'version',v.version,'total',v.total,'sha256',v.sha256,
+    'actual_total',m.total,'actual_sha256',m.sha256,
+    'processed',(select count(*) from nonstop_recovery.checkpoints_v1)
+  )
+  from nonstop_recovery.manifest_versions v
+  cross join (
+    select count(*) as total,
+      encode(sha256(convert_to(string_agg(uuid::text || '|' || external_id || '|' || code || '|' ||
+        coalesce(extract(epoch from expected_revision)::text,''), E'\n' order by uuid),'UTF8')),'hex') as sha256
+    from nonstop_recovery.manifest_v1
+  ) m
+  where v.version=1;
+$$;
+revoke execute on function public.nonstop_recovery_manifest_status() from public, anon, authenticated;
+grant execute on function public.nonstop_recovery_manifest_status() to service_role;
