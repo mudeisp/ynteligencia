@@ -91,7 +91,7 @@ async function upsert(rows, key) {
   return rows.length;
 }
 
-export default async function handler(req, res) {
+export async function archivedHandler(req, res) {
   if (req.method !== "GET") return res.status(405).json({ ok: false, error: "Method not allowed" });
   const token = process.env.NONSTOP_API_TOKEN;
   res.setHeader('Cache-Control', 'no-store');
@@ -127,4 +127,9 @@ export default async function handler(req, res) {
   } catch (error) {
     return res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+export default function handler(_req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  return res.status(410).json({ error: "service_retired" });
 }

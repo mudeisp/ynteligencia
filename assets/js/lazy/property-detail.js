@@ -545,7 +545,7 @@ async function showPhotoModal(id){
   track?.addEventListener("scroll",()=>window.requestAnimationFrame(updateDetailGallery),{passive:true});
 
   modal.querySelector(".detail-primary-cta")?.addEventListener("click",()=>{
-    if(!journey.fromAgent){openAgentConversation(p);return;}
+    if(!journey.fromAgent){openLeadCapture(p);return;}
     const plan=window.YntPropertyJourney.returnPlan({
       search:window.location.search,referrer:document.referrer,
       historyLength:history.length,detailState:Boolean(history.state?.ynteligenciaPropertyDetail)

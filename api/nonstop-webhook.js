@@ -1961,7 +1961,7 @@ function getIncomingWebhookToken(
 // HANDLER
 // =========================================================
 
-export default async function handler(
+export async function archivedHandler(
   req,
   res
 ) {
@@ -2703,4 +2703,9 @@ export default async function handler(
 
   }
 
+}
+
+export default function handler(_req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  return res.status(410).json({ error: "service_retired" });
 }
