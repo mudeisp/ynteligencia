@@ -1544,6 +1544,110 @@ async function saveRows(
 // SYNC UMA PÁGINA
 // =========================================================
 
+const saleDetailOrigin = "https://www.usenonstop.com/api/unstable/imoveis/";
+const saleDetailBackoffMax = 5000;
+
+function retryAfterMs(value, now) {
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - now) : 0;
+}
+
+export function saleModalities(detail) {
+  const availability = detail.available;
+  if (typeof availability?.sale === "boolean" && typeof availability?.longStay === "boolean") {
+    const modes = [];
+    if (availability.sale) modes.push("VENDA");
+    if (availability.longStay) modes.push("LOCACAO");
+    const derived = modes.length ? modes : ["INDISPONIVEL"];
+    if (Array.isArray(detail.availableFor) &&
+        (detail.availableFor.length !== derived.length ||
+         derived.some(mode => !detail.availableFor.includes(mode)))) return null;
+    return derived;
+  }
+  return Array.isArray(detail.availableFor) ? detail.availableFor : null;
+}
+
+export async function readSaleDetail(card, token, {
+  request = fetch, wait = sleep, now = Date.now, saleListed = false,
+} = {}) {
+  const externalId = clean(card?.id || card?._id);
+  const code = clean(card?.base36Id);
+  const failure = (reason, http = null, pause = false) => ({ externalId, reason, http, pause });
+  if (!externalId || !/^[a-z0-9]+$/i.test(code)) return failure("invalid_identity");
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let response;
+    try {
+      response = await request(new URL(code, saleDetailOrigin), {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      if (attempt === 2) return failure("transport_error");
+    }
+
+    if (response?.ok) {
+      const detail = await response.json().catch(() => null);
+      if (!detail) return failure("invalid_json", response.status);
+      if (clean(detail.id) !== externalId ||
+          (detail.base36Id && clean(detail.base36Id).toUpperCase() !== code.toUpperCase())) {
+        return failure("identity_mismatch", response.status);
+      }
+      if (!Number.isFinite(Date.parse(detail.updatedAt)) ||
+          typeof detail.description !== "string") {
+        return failure("incomplete_detail", response.status);
+      }
+      const modalities = saleModalities(detail);
+      if (modalities?.includes("INDISPONIVEL") ||
+          ["VENDIDO", "ALUGADO", "INATIVO"].includes(detail.transactionStatus)) {
+        return { externalId, detail, reason: "unavailable", http: response.status };
+      }
+      if (modalities && !modalities.includes("VENDA")) {
+        return { externalId, detail, reason: "modality_mismatch", http: response.status };
+      }
+      if ((!modalities && (!saleListed || detail.available !== undefined || detail.availableFor !== undefined)) || detail.transactionStatus !== "SEM_OBSERVACOES") {
+        return { externalId, detail, reason: "requires_review", http: response.status };
+      }
+      return {
+        externalId, detail, http: response.status,
+        property: { ...detail, base36Id: code, image: detail.image || card.image,
+          availableFor: modalities ?? ["VENDA"] },
+      };
+    }
+
+    const http = response?.status ?? null;
+    if (http === 401 || http === 403) return failure("authorization_failed", http, true);
+    if (http && http !== 429 && http !== 408 && http < 500) return failure("lookup_failed", http);
+    const delay = Math.max(500 * (2 ** attempt), retryAfterMs(response?.headers?.get("retry-after"), now()));
+    if (attempt === 2 || delay > saleDetailBackoffMax) {
+      return failure(http === 429 ? "rate_limited" : "lookup_failed", http, http === 429 || delay > saleDetailBackoffMax);
+    }
+    await wait(delay);
+  }
+}
+
+// Bound concurrency and stop issuing new requests when the provider blocks the run.
+export async function hydrateSalePage(cards, token, options = {}) {
+  const outcomes = [];
+  const wait = options.wait ?? sleep;
+  for (let offset = 0; offset < cards.length; offset += 2) {
+    if (offset) await wait(500);
+    const batch = await Promise.all(cards.slice(offset, offset + 2).map(card => readSaleDetail(card, token, options)));
+    outcomes.push(...batch);
+    if (batch.some(result => result.pause)) {
+      outcomes.push(...cards.slice(offset + batch.length).map(card => ({
+        externalId: clean(card?.id || card?._id), reason: "deferred_provider_pause", pause: true,
+      })));
+      break;
+    }
+  }
+  return outcomes;
+}
+
 async function syncOnePage(
   token,
   supabaseKey,
@@ -1562,13 +1666,21 @@ async function syncOnePage(
     );
 
 
-  const normalized =
-    normalizePage(
-
-      result.properties
-
-    );
-
+  const outcomes = await hydrateSalePage(result.properties, token, { saleListed: true });
+  for (const outcome of outcomes) {
+    if (!outcome.property) continue;
+    if (!outcome.property.description.trim() || !extractImages(outcome.property).length) {
+      outcome.reason = "insufficient_data_for_replacement";
+      delete outcome.property;
+    }
+  }
+  const normalized = normalizePage(outcomes.flatMap(item => item.property ? [item.property] : []));
+  const detailErrors = outcomes.filter(item => item.reason).map(item => ({
+    external_id: item.externalId ? `nonstop:${item.externalId}` : null,
+    error: item.reason,
+    http: item.http ?? null,
+  }));
+  const providerPaused = outcomes.some(item => item.pause);
 
   const saveResult =
     await saveRows(
@@ -1610,8 +1722,11 @@ async function syncOnePage(
       saveResult.saved,
 
 
+    provider_paused: providerPaused,
+
     errors: [
 
+      ...detailErrors,
       ...normalized.errors,
 
       ...saveResult.errors
@@ -1691,6 +1806,7 @@ async function syncBatch(
 
   let detectedTotalPages =
     null;
+  let pausedPage = null;
 
 
   for (
@@ -1814,6 +1930,10 @@ async function syncBatch(
       Pequeno intervalo para não pressionar a API.
     */
 
+    if (result.provider_paused) {
+      pausedPage = page;
+      break;
+    }
     await sleep(150);
 
   }
@@ -1889,7 +2009,8 @@ async function syncBatch(
 
 
     next_start:
-      nextStart,
+      pausedPage ?? nextStart,
+    provider_paused: pausedPage !== null,
 
 
     details
