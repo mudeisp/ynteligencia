@@ -932,6 +932,18 @@
 <script src="assets/js/delivery-2.js"></script>
 <script src="assets/js/delivery-3.js"></script>
 <script src="assets/js/delivery-4.js"></script>
+<script>
+  // Keep legacy entry points compatible with existing links and cached UI.
+  enterMatchMode = function () { openGeneralCatalog(true); };
+  openHomeAgentConversation = function () {
+    window.location.assign("https://wa.me/5511992976368");
+  };
+  openAgentConversation = function (property) { openLeadCapture(property); };
+  openAiAssistant = function (property) {
+    if (property) openLeadCapture(property);
+    else openGeneralCatalog(true);
+  };
+</script>
 <script src="assets/js/delivery-5.js"></script>
 <script src="assets/js/delivery-6.js"></script>
 <script src="assets/js/delivery-7.js"></script>
