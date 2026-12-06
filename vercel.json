@@ -52,5 +52,10 @@
       "path": "/api/whatsapp-notification-retry",
       "schedule": "0 12 * * *"
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "codex/orulo-audit-archive-preflight": false
+    }
+  }
 }
